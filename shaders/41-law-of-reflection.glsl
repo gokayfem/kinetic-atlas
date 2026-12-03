@@ -1,0 +1,696 @@
+#version 300 es
+// Kinetic Atlas | 41 | Law of reflection
+// The incoming and reflected rays make equal angles with the mirror’s surface normal.
+// θᵣ = θᵢ
+// uParam: Incident angle (°), default 38, range 10 to 75.
+// uResolution: framebuffer size in pixels. uTime: elapsed seconds. uYaw: camera offset in radians.
+// Sources and notices: https://github.com/gokayfem/kinetic-atlas/tree/main/licenses
+
+precision highp float;
+precision highp int;
+uniform vec2 uResolution;
+uniform float uTime, uParam, uYaw;
+out vec4 outColor;
+
+const float ch09_PI      = 3.14159265359;
+const float ch09_TAU     = 6.28318530718;
+const float ch09_DEG2RAD = 0.01745329252;
+
+const float ch09_MAT_FLOOR      = 0.0;
+const float ch09_MAT_RAIL       = 1.0;
+const float ch09_MAT_COBALT     = 2.0;
+const float ch09_MAT_TANGERINE  = 3.0;
+const float ch09_MAT_MIRROR     = 4.0;
+const float ch09_MAT_DARKMETAL  = 5.0;
+const float ch09_MAT_BREADBOARD = 6.0;
+const float ch09_MAT_SCREEN     = 7.0;
+const float ch09_MAT_CYAN       = 8.0;
+const float ch09_MAT_WHITE_TRIM = 9.0;
+
+// ----------------------------------------------------------------------------
+// Shared Math & SDF Primitives
+// ----------------------------------------------------------------------------
+
+mat2 ch09_rot2(float a) {
+    float c = cos(a), s = sin(a);
+    return mat2(c, -s, s, c);
+}
+
+vec2 ch09_opU(vec2 a, vec2 b) {
+    return (a.x < b.x) ? a : b;
+}
+
+float ch09_sdBox(vec3 p, vec3 b) {
+    vec3 q = abs(p) - b;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
+}
+
+float ch09_sdRoundBox(vec3 p, vec3 b, float r) {
+    vec3 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+}
+
+float ch09_sdCylY(vec3 p, float h, float r) {
+    vec2 d = abs(vec2(length(p.xz), p.y)) - vec2(r, h);
+    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+float ch09_sdCylX(vec3 p, float h, float r) {
+    vec2 d = abs(vec2(length(p.yz), p.x)) - vec2(r, h);
+    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+float ch09_sdCylZ(vec3 p, float h, float r) {
+    vec2 d = abs(vec2(length(p.xy), p.z)) - vec2(r, h);
+    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+float ch09_sdTorusY(vec3 p, vec2 t) {
+    vec2 q = vec2(length(p.xz) - t.x, p.y);
+    return length(q) - t.y;
+}
+
+float ch09_sdTorusX(vec3 p, vec2 t) {
+    vec2 q = vec2(length(p.yz) - t.x, p.x);
+    return length(q) - t.y;
+}
+
+float ch09_sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
+    vec3 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+// Analytic closest approach between ray (ro, rd) and 3D segment (a, b)
+float ch09_raySeg(vec3 ro, vec3 rd, vec3 a, vec3 b, out float tRay, out float sSeg) {
+    vec3 v = b - a;
+    vec3 w = ro - a;
+    float bb = dot(rd, v);
+    float cc = max(dot(v, v), 1e-7);
+    float dd = dot(rd, w);
+    float ee = dot(v, w);
+    float denom = cc - bb * bb;
+    if (denom < 1e-6) {
+        sSeg = clamp(-ee / cc, 0.0, 1.0);
+        tRay = max(0.0, dot(a + v * sSeg - ro, rd));
+    } else {
+        sSeg = clamp((ee - bb * dd) / denom, 0.0, 1.0);
+        tRay = bb * sSeg - dd;
+        if (tRay < 0.0) {
+            tRay = 0.0;
+            sSeg = clamp(dot(ro - a, v) / cc, 0.0, 1.0);
+        }
+    }
+    vec3 pR = ro + rd * tRay;
+    vec3 pS = a + v * sSeg;
+    return length(pR - pS);
+}
+
+// Luminous 3D laser beam with sharp hot core, rich colored halo & traveling photon pulses
+void ch09_addBeam(
+    vec3 ro, vec3 rd, float tHit,
+    vec3 a, vec3 b, float radius,
+    vec3 col, float intensity, float pulseSpeed, float pulseFreq,
+    inout vec3 acc
+) {
+    if (intensity <= 0.001) return;
+    float tRay, sSeg;
+    float d = ch09_raySeg(ro, rd, a, b, tRay, sSeg);
+    float vis = smoothstep(tRay - 0.035, tRay + 0.035, tHit) * smoothstep(0.02, 0.08, tRay);
+    if (vis <= 0.001) return;
+    float segLen = length(b - a);
+    float dNorm = d / max(radius, 0.004);
+    float core = exp(-(dNorm * dNorm));
+    float halo = exp(-d / max(radius * 4.2, 0.018)) * 0.52;
+    float phase = fract(sSeg * segLen * pulseFreq - uTime * pulseSpeed);
+    float pOff = (phase - 0.5) * 4.8;
+    float pulse = exp(-(pOff * pOff));
+    float endFade = smoothstep(0.0, 0.018, sSeg) * (1.0 - smoothstep(0.982, 1.0, sSeg));
+    vec3 rad = col * (halo + 1.15 * core)
+             + vec3(1.0, 0.98, 0.94) * core * (0.45 + 0.65 * pulse)
+             + col * pulse * core * 0.95;
+    acc += vis * intensity * (0.25 + 0.75 * endFade) * rad;
+}
+
+// Dashed 3D reference vector / virtual ray
+void ch09_addDashedBeam(
+    vec3 ro, vec3 rd, float tHit,
+    vec3 a, vec3 b, float radius,
+    vec3 col, float intensity, float dashFreq,
+    inout vec3 acc
+) {
+    if (intensity <= 0.001) return;
+    float tRay, sSeg;
+    float d = ch09_raySeg(ro, rd, a, b, tRay, sSeg);
+    float vis = smoothstep(tRay - 0.035, tRay + 0.035, tHit) * smoothstep(0.02, 0.08, tRay);
+    if (vis <= 0.001) return;
+    float segLen = length(b - a);
+    float dash = smoothstep(0.38, 0.50, fract(sSeg * segLen * dashFreq));
+    float dNorm = d / max(radius, 0.004);
+    float core = exp(-(dNorm * dNorm));
+    float halo = exp(-d / max(radius * 3.2, 0.014)) * 0.34;
+    acc += vis * intensity * dash * (col * (halo + 1.1 * core) + vec3(0.95) * core * 0.35);
+}
+
+// 3D optical hotspot flare at a point
+void ch09_addFlare(vec3 ro, vec3 rd, float tHit, vec3 pt, float radius, vec3 col, float intensity, inout vec3 acc) {
+    float t = dot(pt - ro, rd);
+    if (t < 0.05) return;
+    float vis = smoothstep(t - 0.05, t + 0.05, tHit);
+    if (vis <= 0.001) return;
+    float d = length((ro + rd * t) - pt);
+    float dNorm = d / max(radius, 0.005);
+    float core = exp(-(dNorm * dNorm));
+    float glow = exp(-d / max(radius * 3.8, 0.02)) * 0.55;
+    acc += vis * intensity * (col * (glow + 1.1 * core) + vec3(1.0) * core * 0.75);
+}
+
+// Analytic ray-box intersection returning (tEnter, tExit) and normals
+bool ch09_rayBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax, out float t0, out float t1, out vec3 n0, out vec3 n1) {
+    vec3 invD = 1.0 / (rd + vec3(lessThan(abs(rd), vec3(1e-7))) * 1e-7);
+    vec3 tA = (bMin - ro) * invD;
+    vec3 tB = (bMax - ro) * invD;
+    vec3 tSmall = min(tA, tB);
+    vec3 tBig   = max(tA, tB);
+    t0 = max(tSmall.x, max(tSmall.y, tSmall.z));
+    t1 = min(tBig.x, min(tBig.y, tBig.z));
+    if (t1 < max(t0, 0.0)) return false;
+    vec3 sgn = -sign(rd);
+    n0 = sgn * step(tSmall.yzx, tSmall.xyz) * step(tSmall.zxy, tSmall.xyz);
+    n1 = -sgn * step(tBig.xyz, tBig.yzx) * step(tBig.xyz, tBig.zxy);
+    return true;
+}
+
+// Analytic ray-sphere intersection
+bool ch09_raySphere(vec3 ro, vec3 rd, vec3 center, float r, out float t0, out float t1) {
+    vec3 oc = ro - center;
+    float b = dot(oc, rd);
+    float c = dot(oc, oc) - r * r;
+    float h = b * b - c;
+    if (h < 0.0) return false;
+    h = sqrt(h);
+    t0 = -b - h;
+    t1 = -b + h;
+    return t1 > 0.0;
+}
+
+// ----------------------------------------------------------------------------
+// High-Contrast Architectural Optical Stadium Environment (No White Fog Washout)
+// ----------------------------------------------------------------------------
+
+vec3 ch09_envSky(vec3 rd) {
+    float y = clamp(rd.y, -1.0, 1.0);
+    // Deep rich cobalt-navy architectural vault transitioning to bright stadium softboxes
+    vec3 horizon = vec3(0.08, 0.16, 0.32);
+    vec3 zenith  = vec3(0.03, 0.08, 0.20);
+    vec3 ground  = vec3(0.04, 0.07, 0.15);
+    vec3 col = (y >= 0.0)
+        ? mix(horizon, zenith, pow(y, 0.65))
+        : mix(horizon, ground, pow(-y, 0.55));
+
+    // Architectural stadium steel ribs & sunny ice-white cyclorama band near horizon
+    float az = atan(rd.z, rd.x);
+    float arch = smoothstep(0.04, 0.55, y);
+    float rib = smoothstep(0.93, 0.985, abs(cos(az * 6.0))) * arch;
+    col = mix(col, vec3(0.24, 0.38, 0.62), rib * 0.55);
+
+    // Bright sunny ice-white architectural perimeter band at low elevation
+    float wallBand = smoothstep(-0.02, 0.03, y) * (1.0 - smoothstep(0.14, 0.24, y));
+    col = mix(col, vec3(0.84, 0.90, 0.97), wallBand * 0.55);
+
+    // Crisp stadium softbox strips for glossy clearcoat & mirror reflections
+    vec3 d1 = normalize(vec3(0.45, 0.78, 0.42));
+    vec3 d2 = normalize(vec3(-0.62, 0.65, -0.38));
+    vec3 d3 = normalize(vec3(0.0, 0.94, -0.25));
+    float s1 = smoothstep(0.89, 0.97, dot(rd, d1));
+    float s2 = smoothstep(0.91, 0.98, dot(rd, d2));
+    float s3 = smoothstep(0.93, 0.99, dot(rd, d3));
+    col += vec3(1.55, 1.48, 1.35) * s1;
+    col += vec3(0.45, 0.88, 1.45) * s2 * 0.95;
+    col += vec3(1.20, 1.28, 1.40) * s3 * 0.85;
+
+    // Tangerine & cobalt accent stadium strips in reflections
+    float stripT = exp(-abs(y - 0.19) * 55.0) * smoothstep(0.2, 0.8, cos(az - 0.6));
+    float stripC = exp(-abs(y - 0.19) * 55.0) * smoothstep(0.2, 0.8, cos(az + 2.4));
+    col += vec3(1.2, 0.42, 0.04) * stripT * 0.55 + vec3(0.06, 0.78, 1.2) * stripC * 0.55;
+    return col;
+}
+
+// Machined dark-navy anodized optical breadboard pattern (M6 tapped holes + subtle metric grid)
+void ch09_breadboardPattern(vec2 xz, out vec3 col, out float rough) {
+    // Rich anodized midnight-cobalt optical table
+    col = vec3(0.028, 0.055, 0.115);
+    rough = 0.28;
+
+    // 0.25m tapped mounting hole matrix
+    vec2 cell = fract(xz * 4.0) - 0.5;
+    float rHole = length(cell);
+    float hole = 1.0 - smoothstep(0.065, 0.105, rHole);
+    float bevel = (1.0 - smoothstep(0.10, 0.145, rHole)) * smoothstep(0.075, 0.105, rHole);
+    col = mix(col, vec3(0.008, 0.015, 0.035), hole * 0.85);
+    col = mix(col, vec3(0.12, 0.22, 0.38), bevel * 0.55);
+
+    // Subtle 1.0m engraved cobalt alignment rules
+    vec2 gMaj = abs(fract(xz + 0.5) - 0.5);
+    float lineMaj = 1.0 - smoothstep(0.006, 0.016, min(gMaj.x, gMaj.y));
+    col = mix(col, vec3(0.07, 0.22, 0.46), lineMaj * 0.65);
+}
+
+// Surrounding inset midnight-cobalt optical arena + sunny ice-white perimeter curbing
+void ch09_baseFloor(vec2 xz, out vec3 col, out float rough) {
+    float r = length(xz);
+    // Large inset dark-navy optical arena (r < 4.6) surrounded by sunny ice-white architectural deck
+    if (r < 4.55) {
+        ch09_breadboardPattern(xz, col, rough);
+        // Inner cobalt & tangerine team livery rings near arena curb
+        float ringCobalt = 1.0 - smoothstep(0.025, 0.06, abs(r - 4.32));
+        float ringOrange = 1.0 - smoothstep(0.018, 0.045, abs(r - 4.18));
+        col = mix(col, vec3(0.04, 0.46, 0.98), ringCobalt * 0.85);
+        col = mix(col, vec3(0.98, 0.32, 0.03), ringOrange * 0.80);
+    } else if (r < 4.72) {
+        // Brushed steel raised perimeter lip
+        col = vec3(0.56, 0.64, 0.74);
+        rough = 0.22;
+    } else {
+        // Sunny ice-white architectural stadium perimeter deck
+        col = vec3(0.76, 0.83, 0.91);
+        rough = 0.32;
+        vec2 g = abs(fract(xz * 0.5 + 0.5) - 0.5);
+        float line = 1.0 - smoothstep(0.006, 0.018, min(g.x, g.y));
+        col = mix(col, vec3(0.45, 0.56, 0.70), line * 0.45);
+    }
+}
+
+// ACES-inspired filmic tonemapper with rich saturation preservation
+vec3 ch09_tonemap(vec3 x) {
+    x = max(x, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float c = 2.43;
+    const float d = 0.59;
+    const float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+}
+
+vec3 ch09_cameraRay(vec2 uv, vec3 ro, vec3 ta, float focal) {
+    vec3 f = normalize(ta - ro);
+    vec3 r = normalize(cross(f, vec3(0.0, 1.0, 0.0)));
+    vec3 u = cross(r, f);
+    return normalize(f * focal + r * uv.x + u * uv.y);
+}
+
+// Helper: Laser emitter cannon geometry oriented in XZ plane at pos, aiming along dirXZ
+float ch09_sdLaserEmitter(vec3 p, vec3 pos, vec2 dirXZ) {
+    vec3 q = p - pos;
+    float ang = atan(dirXZ.x, dirXZ.y);
+    q.xz = ch09_rot2(-ang) * q.xz;
+    float body = ch09_sdCylZ(q - vec3(0.0, 0.0, -0.14), 0.24, 0.115);
+    float nozzle = ch09_sdCylZ(q - vec3(0.0, 0.0, 0.12), 0.075, 0.070);
+    float post = ch09_sdCylY(q - vec3(0.0, -0.36, -0.16), 0.34, 0.058);
+    float base = ch09_sdRoundBox(q - vec3(0.0, -0.64, -0.16), vec3(0.17, 0.055, 0.19), 0.02);
+    return min(min(body, nozzle), min(post, base));
+}
+
+// ============================================================================
+// LESSON SELECTION (#if LESSON == 0 .. 4)
+// ============================================================================
+
+// ============================================================================
+// LESSON 0: Law of Reflection (Dark Optical Goniometer & First-Surface Mirror)
+// ============================================================================
+
+float ch09_getTheta() {
+    return clamp(uParam, 10.0, 75.0) * ch09_DEG2RAD;
+}
+
+vec4 ch09_boundSphere() {
+    return vec4(0.0, 0.75, 0.85, 3.6);
+}
+
+void ch09_camera(out vec3 ro, out vec3 ta, out float focal) {
+    float yaw = 0.26 + uYaw;
+    ta = vec3(0.0, 0.56, 0.82);
+    vec2 horiz = ch09_rot2(yaw) * vec2(0.0, 4.45);
+    ro = ta + vec3(horiz.x, 2.95, horiz.y);
+    focal = 1.15;
+}
+
+vec2 ch09_map(vec3 p) {
+    float th = ch09_getTheta();
+    float sTh = sin(th), cTh = cos(th);
+    float Rarm = 2.22;
+    float yBeam = 0.76;
+
+    // Dark anodized circular optical goniometer deck (z >= -0.35)
+    float deckCyl = ch09_sdCylY(p - vec3(0.0, 0.06, 0.0), 0.06, 2.55);
+    float deck = max(deckCyl, -p.z - 0.36);
+    vec2 res = vec2(deck, ch09_MAT_BREADBOARD);
+
+    // Outer cobalt beveled rim ring + brushed steel inner lip
+    float rim = max(ch09_sdTorusY(p - vec3(0.0, 0.115, 0.0), vec2(2.52, 0.05)), -p.z - 0.12);
+    res = ch09_opU(res, vec2(rim, ch09_MAT_COBALT));
+    float innerRim = max(ch09_sdTorusY(p - vec3(0.0, 0.12, 0.0), vec2(2.43, 0.018)), -p.z - 0.12);
+    res = ch09_opU(res, vec2(innerRim, ch09_MAT_RAIL));
+
+    // Vertical first-surface mirror housing at z = 0
+    float mirrorFace = ch09_sdBox(p - vec3(0.0, 0.82, -0.02), vec3(1.38, 0.62, 0.03));
+    res = ch09_opU(res, vec2(mirrorFace, ch09_MAT_MIRROR));
+
+    float mirrorFrame = ch09_sdRoundBox(p - vec3(0.0, 0.82, -0.10), vec3(1.50, 0.72, 0.08), 0.03);
+    res = ch09_opU(res, vec2(mirrorFrame, ch09_MAT_COBALT));
+
+    // Crisp sunny ice-white accent shoulder caps on mirror frame
+    vec3 pCap = vec3(abs(p.x) - 1.46, p.y - 0.82, p.z + 0.08);
+    float cap = ch09_sdRoundBox(pCap, vec3(0.05, 0.62, 0.09), 0.015);
+    res = ch09_opU(res, vec2(cap, ch09_MAT_WHITE_TRIM));
+
+    // Twin machined aluminum A-frame brackets behind mirror
+    vec3 pb = vec3(abs(p.x) - 1.18, p.y, p.z);
+    float bracket = ch09_sdRoundBox(pb - vec3(0.0, 0.48, -0.22), vec3(0.08, 0.44, 0.14), 0.02);
+    res = ch09_opU(res, vec2(bracket, ch09_MAT_RAIL));
+
+    // Articulated tangerine laser emitter at -theta
+    vec3 pEmit = vec3(-Rarm * sTh, yBeam, Rarm * cTh);
+    vec2 dirEmit = normalize(vec2(sTh, -cTh));
+    float emitter = ch09_sdLaserEmitter(p, pEmit, dirEmit);
+    res = ch09_opU(res, vec2(emitter, ch09_MAT_TANGERINE));
+
+    // Articulated cobalt/cyan photodetector paddle at +theta
+    vec3 pDet = vec3(Rarm * sTh, yBeam, Rarm * cTh);
+    vec3 qd = p - pDet;
+    float angD = atan(-sTh, -cTh);
+    qd.xz = ch09_rot2(-angD) * qd.xz;
+    float detPlate = ch09_sdRoundBox(qd - vec3(0.0, 0.0, -0.05), vec3(0.25, 0.23, 0.05), 0.02);
+    float detPost  = ch09_sdCylY(qd - vec3(0.0, -0.38, -0.08), 0.34, 0.055);
+    float detBase  = ch09_sdRoundBox(qd - vec3(0.0, -0.64, -0.08), vec3(0.17, 0.055, 0.17), 0.02);
+    res = ch09_opU(res, vec2(min(detPlate, min(detPost, detBase)), ch09_MAT_COBALT));
+
+    float detFace = ch09_sdBox(qd - vec3(0.0, 0.0, 0.005), vec3(0.17, 0.15, 0.012));
+    res = ch09_opU(res, vec2(detFace, ch09_MAT_DARKMETAL));
+
+    return res;
+}
+
+void ch09_floorDecor(vec2 xz, inout vec3 col, inout float rough, inout vec3 emissive) {
+    float th = ch09_getTheta();
+    float r = length(xz);
+    float ang = atan(xz.x, max(xz.y, 1e-5));
+
+    // Protractor markings on the dark goniometer deck (z > 0, r < 2.44)
+    if (xz.y > 0.0 && r < 2.44) {
+        // Angle sector fills: tangerine for incident (-theta..0), cyan for reflected (0..+theta)
+        float inArc = smoothstep(0.28, 0.33, r) * (1.0 - smoothstep(1.42, 1.47, r));
+        if (ang < 0.0 && ang > -th) {
+            col = mix(col, vec3(0.95, 0.30, 0.03), inArc * 0.42);
+            emissive += vec3(1.0, 0.34, 0.04) * inArc * 0.18;
+        } else if (ang > 0.0 && ang < th) {
+            col = mix(col, vec3(0.03, 0.65, 0.98), inArc * 0.42);
+            emissive += vec3(0.04, 0.78, 1.0) * inArc * 0.18;
+        }
+        // Crisp glowing arc rim at r = 1.44
+        float arcRim = (1.0 - smoothstep(0.014, 0.036, abs(r - 1.44))) * step(abs(ang), th);
+        vec3 arcCol = (ang < 0.0) ? vec3(1.0, 0.38, 0.05) : vec3(0.04, 0.84, 1.0);
+        emissive += arcCol * arcRim * 1.25;
+
+        // Bright white/cyan engraved 5-degree and 15-degree protractor ticks near outer rim
+        float deg = abs(ang) / ch09_DEG2RAD;
+        float tick15 = 1.0 - smoothstep(0.35, 0.9, abs(mod(deg + 7.5, 15.0) - 7.5));
+        float tick5  = 1.0 - smoothstep(0.25, 0.65, abs(mod(deg + 2.5, 5.0) - 2.5));
+        float band15 = smoothstep(2.02, 2.05, r) * (1.0 - smoothstep(2.36, 2.39, r));
+        float band5  = smoothstep(2.20, 2.23, r) * (1.0 - smoothstep(2.36, 2.39, r));
+        float ticks = clamp(tick15 * band15 + tick5 * band5 * 0.65, 0.0, 1.0);
+        col = mix(col, vec3(0.75, 0.88, 1.0), ticks * 0.85);
+        emissive += vec3(0.18, 0.52, 0.88) * ticks * 0.25;
+
+        // Etched luminous surface normal line along x = 0
+        float normLine = (1.0 - smoothstep(0.012, 0.028, abs(xz.x))) * smoothstep(0.08, 0.12, xz.y);
+        float dash = smoothstep(0.35, 0.50, fract(xz.y * 3.5));
+        emissive += vec3(0.25, 0.68, 1.0) * normLine * dash * 0.85;
+
+        // Vivid floor bounce glow directly beneath incident and reflected beams
+        vec2 nIn  = vec2(cos(th), sin(th));
+        vec2 nOut = vec2(cos(th), -sin(th));
+        float dIn  = abs(dot(xz, nIn));
+        float dOut = abs(dot(xz, nOut));
+        if (xz.x < 0.12) emissive += vec3(1.0, 0.36, 0.04) * exp(-dIn * 4.5) * 0.42;
+        if (xz.x > -0.12) emissive += vec3(0.04, 0.80, 1.0) * exp(-dOut * 4.5) * 0.42;
+    }
+}
+
+void ch09_surfaceTint(vec3 p, vec3 n, float matId, inout vec3 col, inout vec3 emissive) {
+    float th = ch09_getTheta();
+    float Rarm = 2.22;
+    float yBeam = 0.76;
+    if (matId == ch09_MAT_MIRROR) {
+        // Mirror strike hotspot
+        float dHit = length(p - vec3(0.0, yBeam, 0.01));
+        emissive += vec3(1.0, 0.72, 0.30) * exp(-dHit * 8.5) * 2.2;
+    } else if (matId == ch09_MAT_DARKMETAL) {
+        // Photodetector target glowing bullseye
+        vec3 pDet = vec3(Rarm * sin(th), yBeam, Rarm * cos(th));
+        float dDet = length(p - pDet);
+        emissive += vec3(0.06, 0.88, 1.0) * exp(-dDet * 10.0) * 2.8;
+    }
+}
+
+void ch09_overlayVFX(vec3 ro, vec3 rd, float tHit, inout vec3 col) {
+    float th = ch09_getTheta();
+    float Rarm = 2.22;
+    float yBeam = 0.76;
+    vec3 pEmit = vec3(-Rarm * sin(th), yBeam, Rarm * cos(th));
+    vec3 pHit  = vec3(0.0, yBeam, 0.015);
+    vec3 pDet  = vec3(Rarm * sin(th), yBeam, Rarm * cos(th));
+
+    // Incident tangerine laser beam
+    ch09_addBeam(ro, rd, tHit, pEmit, pHit, 0.032, vec3(1.0, 0.36, 0.03), 1.95, 1.35, 1.4, col);
+    // Reflected electric cyan laser beam
+    ch09_addBeam(ro, rd, tHit, pHit, pDet, 0.032, vec3(0.03, 0.84, 1.0), 1.95, 1.35, 1.4, col);
+    // Dashed surface normal vector
+    ch09_addDashedBeam(ro, rd, tHit, pHit, pHit + vec3(0.0, 0.0, 1.85), 0.014, vec3(0.45, 0.78, 1.0), 0.85, 4.0, col);
+    // Mirror strike flare & detector flare
+    ch09_addFlare(ro, rd, tHit, pHit, 0.08, vec3(1.0, 0.72, 0.28), 1.75, col);
+    ch09_addFlare(ro, rd, tHit, pDet, 0.06, vec3(0.06, 0.90, 1.0), 1.35, col);
+}
+
+
+// ============================================================================
+// Shared Bounded Raymarcher, Normals, Soft Shadows, AO & PBR/Clearcoat Shading
+// ============================================================================
+
+vec2 ch09_march(vec3 ro, vec3 rd, float tMax) {
+    vec4 bs = ch09_boundSphere();
+    float b0, b1;
+    if (!ch09_raySphere(ro, rd, bs.xyz, bs.w, b0, b1)) {
+        return vec2(tMax + 1.0, -1.0);
+    }
+    float t = max(b0, 0.02);
+    float tEnd = min(b1, tMax);
+    float matId = -1.0;
+    for (int i = 0; i < 84; i++) {
+        if (t > tEnd) break;
+        vec2 h = ch09_map(ro + rd * t);
+        if (h.x < 0.0015) {
+            matId = h.y;
+            return vec2(t, matId);
+        }
+        t += h.x * 0.92;
+    }
+    return vec2(tMax + 1.0, -1.0);
+}
+
+vec3 ch09_normal(vec3 p) {
+    vec2 e = vec2(0.0018, -0.0018);
+    return normalize(
+        e.xyy * ch09_map(p + e.xyy).x +
+        e.yyx * ch09_map(p + e.yyx).x +
+        e.yxy * ch09_map(p + e.yxy).x +
+        e.xxx * ch09_map(p + e.xxx).x
+    );
+}
+
+float ch09_shadow(vec3 ro, vec3 rd, float tMin, float tMax, float k) {
+    vec4 bs = ch09_boundSphere();
+    float b0, b1;
+    if (!ch09_raySphere(ro, rd, bs.xyz, bs.w, b0, b1)) return 1.0;
+    float res = 1.0;
+    float t = max(tMin, b0);
+    float tEnd = min(tMax, b1);
+    for (int i = 0; i < 32; i++) {
+        if (t > tEnd) break;
+        float h = ch09_map(ro + rd * t).x;
+        if (h < 0.001) return 0.0;
+        res = min(res, k * h / t);
+        t += clamp(h, 0.03, 0.35);
+    }
+    return clamp(res, 0.0, 1.0);
+}
+
+float ch09_ao(vec3 p, vec3 n) {
+    float occ = 0.0;
+    float sca = 1.0;
+    for (int i = 0; i < 4; i++) {
+        float h = 0.03 + 0.11 * float(i);
+        float d = ch09_map(p + n * h).x;
+        d = min(d, p.y + n.y * h);
+        occ += (h - d) * sca;
+        sca *= 0.65;
+    }
+    return clamp(1.0 - 2.4 * occ, 0.0, 1.0);
+}
+
+vec3 ch09_shade(vec3 ro, vec3 rd, vec3 p, vec3 n, float matId) {
+    vec3 albedo = vec3(0.03, 0.06, 0.12);
+    float rough = 0.28;
+    float metal = 0.0;
+    float clearcoat = 0.0;
+    vec3 emissive = vec3(0.0);
+
+    if (matId == ch09_MAT_FLOOR) {
+        ch09_baseFloor(p.xz, albedo, rough);
+        ch09_floorDecor(p.xz, albedo, rough, emissive);
+    } else if (matId == ch09_MAT_BREADBOARD) {
+        ch09_breadboardPattern(p.xz, albedo, rough);
+        clearcoat = 0.35;
+        if (n.y > 0.7) {
+            ch09_floorDecor(p.xz, albedo, rough, emissive);
+        }
+    } else if (matId == ch09_MAT_WHITE_TRIM) {
+        albedo = vec3(0.86, 0.91, 0.97);
+        rough = 0.20;
+        clearcoat = 0.55;
+    } else if (matId == ch09_MAT_RAIL) {
+        albedo = vec3(0.66, 0.74, 0.84);
+        rough = 0.24;
+        metal = 0.86;
+    } else if (matId == ch09_MAT_COBALT) {
+        albedo = vec3(0.015, 0.20, 0.84);
+        rough = 0.16;
+        clearcoat = 0.90;
+    } else if (matId == ch09_MAT_TANGERINE) {
+        albedo = vec3(0.98, 0.22, 0.015);
+        rough = 0.14;
+        clearcoat = 0.95;
+    } else if (matId == ch09_MAT_CYAN) {
+        albedo = vec3(0.02, 0.74, 0.98);
+        rough = 0.16;
+        clearcoat = 0.88;
+    } else if (matId == ch09_MAT_MIRROR) {
+        albedo = vec3(0.72, 0.84, 0.98);
+        rough = 0.025;
+        metal = 0.98;
+    } else if (matId == ch09_MAT_DARKMETAL) {
+        albedo = vec3(0.04, 0.07, 0.14);
+        rough = 0.30;
+        metal = 0.60;
+    } else if (matId == ch09_MAT_SCREEN) {
+        albedo = vec3(0.02, 0.04, 0.09);
+        rough = 0.78;
+    }
+
+    ch09_surfaceTint(p, n, matId, albedo, emissive);
+
+    // High-contrast stadium directional lighting: strong key sun + cool rim + crisp dark-navy shadows
+    vec3 L1 = normalize(vec3(0.52, 0.80, 0.36));
+    vec3 L2 = normalize(vec3(-0.65, 0.48, -0.58));
+    vec3 V  = -rd;
+    vec3 R  = reflect(rd, n);
+
+    float ndl1 = max(dot(n, L1), 0.0);
+    float ndl2 = max(dot(n, L2), 0.0);
+    float sh   = (ndl1 > 0.001) ? ch09_shadow(p + n * 0.012, L1, 0.03, 8.0, 14.0) : 0.0;
+    float ao   = ch09_ao(p, n);
+
+    // Crisp deep-navy contact shadows (#060E20) & deep AO
+    vec3 shadowTint = mix(vec3(0.03, 0.07, 0.16), vec3(1.0), sh);
+    vec3 aoTint     = mix(vec3(0.04, 0.09, 0.20), vec3(1.0), ao);
+
+    vec3 diff = albedo * (1.0 - metal * 0.88);
+    vec3 lit  = diff * (vec3(1.55, 1.48, 1.38) * ndl1 * shadowTint + vec3(0.24, 0.44, 0.78) * ndl2 * 0.45 * ao);
+
+    // Controlled hemisphere bounce (no washed-out white ambient!)
+    vec3 hemi = mix(vec3(0.04, 0.08, 0.18), vec3(0.26, 0.42, 0.68), 0.5 + 0.5 * n.y);
+    lit += diff * hemi * 0.38 * aoTint;
+
+    // Specular + Fresnel + clearcoat + metallic reflection
+    float cosV = clamp(dot(n, V), 0.0, 1.0);
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 F  = F0 + (1.0 - F0) * pow(1.0 - cosV, 5.0);
+
+    vec3 H1 = normalize(L1 + V);
+    float shininess = mix(160.0, 16.0, rough * rough);
+    float spec1 = pow(max(dot(n, H1), 0.0), shininess) * (0.30 + 1.25 * (1.0 - rough)) * sh;
+    vec3 envRefl = ch09_envSky(R) * mix(0.25, 1.0, ao);
+
+    lit += F * envRefl * mix(0.95, 0.25, rough) + mix(vec3(1.0), albedo, metal) * spec1 * 0.95;
+
+    if (clearcoat > 0.01) {
+        float ccFres = 0.04 + 0.96 * pow(1.0 - cosV, 5.0);
+        float ccSpec = pow(max(dot(n, H1), 0.0), 180.0) * sh;
+        lit += clearcoat * (envRefl * ccFres * 0.62 + vec3(1.0, 0.98, 0.94) * ccSpec * 1.10);
+    }
+
+    lit += emissive;
+    return lit;
+}
+
+// ============================================================================
+// Host Entry Point
+// ============================================================================
+
+vec3 study(vec2 fragCoord) {
+    vec2 uv = (fragCoord - 0.5 * uResolution) / min(uResolution.x, uResolution.y);
+
+    vec3 ro, ta;
+    float focal;
+    ch09_camera(ro, ta, focal);
+    vec3 rd = ch09_cameraRay(uv, ro, ta, focal);
+
+    // Analytic floor plane y = 0
+    float tFloor = 1e5;
+    if (rd.y < -1e-4) {
+        float tf = -ro.y / rd.y;
+        if (tf > 0.0) tFloor = tf;
+    }
+
+    // Bounded SDF raymarch for hero apparatus
+    float tMax = min(tFloor, 40.0);
+    vec2 hit = ch09_march(ro, rd, tMax);
+
+    float tHit = 1e5;
+    vec3 col;
+
+    if (hit.y >= 0.0 && hit.x < tFloor) {
+        tHit = hit.x;
+        vec3 p = ro + rd * tHit;
+        vec3 n = ch09_normal(p);
+        col = ch09_shade(ro, rd, p, n, hit.y);
+    } else if (tFloor < 1e4) {
+        tHit = tFloor;
+        vec3 p = ro + rd * tHit;
+        col = ch09_shade(ro, rd, p, vec3(0.0, 1.0, 0.0), ch09_MAT_FLOOR);
+        // Subtle far-distance horizon blend (starts far out at 14m, NO foreground white fog!)
+        float fog = 1.0 - exp(-max(tHit - 14.0, 0.0) * 0.032);
+        col = mix(col, ch09_envSky(vec3(rd.x, max(rd.y, 0.02), rd.z)), clamp(fog, 0.0, 0.72));
+    } else {
+        col = ch09_envSky(rd);
+    }
+
+    // Transparent optics + luminous 3D beams + photon pulses
+    ch09_overlayVFX(ro, rd, tHit, col);
+
+    // Subtle studio vignette framing
+    float vig = 1.0 - 0.16 * dot(uv, uv);
+    col *= vig;
+
+    // Exposure -> Filmic Tonemap -> sRGB gamma
+    col = ch09_tonemap(col * 1.05);
+    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+    return clamp(col, 0.0, 1.0);
+}
+
+void main() {
+    // Keep the full apparatus in frame in a narrow viewport.
+    vec2 center = 0.5 * uResolution;
+    float fit = max(1.0, 1.60 * uResolution.y / uResolution.x);
+    outColor = vec4(study((gl_FragCoord.xy - center) * fit + center), 1.0);
+}

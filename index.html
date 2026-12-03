@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#102347"><title>Kinetic Atlas · Interactive physics</title>
+<meta name="description" content="Explore 50 physics experiments drawn with procedural shaders. Change the controls, watch the narrated films and download every GLSL file.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./assets/atlas.css">
+<script defer src="./assets/curriculum.js"></script>
+<script defer src="./assets/instruments.js"></script>
+<script defer src="./assets/atlas.js"></script>
+</head>
+<body>
+<header class="mast">
+ <div class="wrap mast-inner">
+  <a href="#study-01" class="brand" aria-label="Kinetic Atlas, first experiment"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>KINETIC ATLAS</a>
+  <span class="mast-sub">Interactive physics curriculum</span>
+  <button id="open-index" class="index-button" aria-haspopup="dialog"><span class="gridmark" aria-hidden="true"></span>Course index</button>
+ </div>
+</header>
+<main class="wrap">
+ <section class="heading" aria-labelledby="lesson-title">
+  <div><p class="overline" id="chapter-line"></p><h1 id="lesson-title"></h1></div>
+  <div class="counter"><span>EXPERIMENT</span><div><strong id="index-number"></strong><em>/</em>50</div></div>
+ </section>
+ <div class="workbench">
+  <figure id="stage" class="stage">
+   <div class="viewport">
+    <canvas id="canvas" aria-label="Animated shader experiment. Drag horizontally to orbit the camera."></canvas>
+    <div class="camera-tag" aria-hidden="true"><i></i> <span id="camera-label">ORBIT CAMERA</span></div>
+    <div id="gpu-message" role="status" hidden></div>
+    <button class="expand" id="expand" title="Enter cinema view" aria-label="Enter cinema view"><i></i></button>
+   </div>
+   <figcaption class="transport">
+    <button id="play" aria-label="Pause experiment" title="Play or pause (Space)"><i class="pause-symbol"></i><span>Pause</span></button>
+    <button id="reset" title="Restart experiment" aria-label="Restart experiment"><span aria-hidden="true">↺</span></button>
+    <span class="clock"><span id="elapsed">0.00</span> s</span><input id="scrub" type="range" min="0" max="16" value="0" step="0.01" aria-label="Inspect experiment time in seconds" title="Drag to pause and inspect time">
+    <button id="rate" title="Change playback speed" aria-label="Playback speed, 1 times">1×</button>
+   </figcaption>
+  </figure>
+  <aside class="desk" aria-label="Experiment controls">
+   <div class="desk-top"><span class="section-label"><b aria-hidden="true"></b>FIELD NOTES</span><span id="chapter-code"></span></div>
+   <h2>Make a prediction</h2><p class="question" id="question"></p>
+   <div class="parameter">
+    <label for="parameter" id="parameter-label"></label>
+    <div class="readout"><output id="value" for="parameter"></output><span id="unit"></span></div>
+    <input type="range" id="parameter" aria-describedby="parameter-label">
+    <div class="limits"><span id="low"></span><span id="high"></span></div>
+   </div>
+   <button id="reveal" aria-expanded="false" aria-controls="observation">Explain the result <b aria-hidden="true">+</b></button>
+  </aside>
+ </div>
+ <nav class="lesson-resources" aria-label="Current experiment resources">
+   <a id="shader-download" class="file-link" download>Download GLSL</a>
+   <a id="shader-view">View source</a>
+   <a id="lesson-film">Watch 12s explainer</a>
+ </nav>
+ <section id="observation" class="observation" hidden>
+   <div><span class="section-label">RELATIONSHIP</span><p id="equation"></p><div class="instrument"><span id="instrument-label"></span><output id="instrument-value" for="parameter"></output></div></div>
+   <div><h2>What to look for</h2><p id="explanation"></p><p id="assumption"></p></div>
+ </section>
+ <section class="chapter-footer" aria-labelledby="sequence-title">
+  <div class="footer-heading"><div><div class="overline" id="sequence-chapter"></div><h2 id="sequence-title"></h2></div>
+   <div class="step-buttons"><button id="prev">Previous</button><button id="next">Next experiment</button></div>
+  </div>
+  <nav id="sequence" aria-label="Experiments in this chapter"></nav>
+ </section>
+ <footer class="resources" aria-label="Course resources">
+  <h2>Course library</h2>
+  <div>
+   <a href="./downloads/kinetic-atlas-glsl.zip" download>All 50 shaders <span>ZIP</span></a>
+   <a href="https://v3b.fal.media/files/b/0ab4eba4/LrdlvghlEGEEphPuK5e4i_Kinetic%20Atlas%20-%20full%20physics%20course.mp4">Full film <span>10 min</span></a>
+   <a href="./guide/lesson-guide.pdf">Lesson guide <span>PDF</span></a>
+   <a href="https://github.com/gokayfem/kinetic-atlas">GitHub repository</a>
+  </div>
+ </footer>
+</main>
+<dialog id="course-index" aria-labelledby="index-heading">
+ <div class="index-head"><div><p class="overline">KINETIC ATLAS</p><h2 id="index-heading">Course index</h2></div><button id="close-index">Close</button></div>
+ <label class="search"><span>Find an experiment</span><input type="search" id="search" autocomplete="off" placeholder="Search topics, chapters or numbers"></label>
+ <div id="index-list"></div>
+</dialog>
+<noscript>Enable JavaScript to run the experiments. The course library includes the full film, lesson guide and shader archive.</noscript>
+</body></html>
