@@ -122,3 +122,25 @@ To run locally, serve this directory with `python3 -m http.server 8000` and open
 ## Credits
 
 Built with [glsl-studies](https://github.com/gokayfem/glsl-studies) and [shader-skills](https://github.com/gokayfem/shader-skills). See the [third-party shader notices](licenses/) and [Barlow Condensed font license](assets/fonts/OFL.txt).
+
+## Citation
+
+If you use this repository in your work, please cite it using the BibTeX below or the [citation metadata](CITATION.cff). Please also cite any third-party work you use.
+
+Repository maintained by [Gökay Aydoğan](https://www.researchgate.net/profile/Goekay-Aydogan-2) at [fal.ai](https://fal.ai) ([ORCID](https://orcid.org/0000-0002-2343-9433) · [gokay@fal.ai](mailto:gokay@fal.ai)).
+
+<details>
+<summary>📚 <i>BibTeX</i></summary>
+
+```bibtex
+@misc{aydogan2026kineticatlas,
+  author       = {Gökay Aydoğan},
+  title        = {{Kinetic Atlas}},
+  year         = {2026},
+  howpublished = {\url{https://github.com/gokayfem/kinetic-atlas}},
+  note         = {GitHub repository, fal.ai},
+  url          = {https://github.com/gokayfem/kinetic-atlas}
+}
+```
+
+</details>
